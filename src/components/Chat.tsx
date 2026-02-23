@@ -1,83 +1,126 @@
 import { useState, useEffect, useRef, type ChangeEvent } from 'react';
-import { io, Socket } from 'socket.io-client';
+import { Socket } from 'socket.io-client';
 
 interface Message {
   id: number;
   userId: string;
   username: string;
   message: string;
+  roomId?: string | null;
+  toUserId?: string;
   timestamp: string;
 }
 
 interface ChatProps {
+  socket: Socket;
   username: string;
   userId: string;
+  roomId: string;
+  roomName: string;
+  isPrivateChat?: boolean;
+  toUserId?: string;
+  connected: boolean;
 }
 
-export function Chat({ username, userId }: ChatProps) {
-  const [socket, setSocket] = useState<Socket | null>(null);
+export function Chat({ socket, username, userId, roomId, roomName, isPrivateChat = false, toUserId, connected }: ChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState('');
-  const [connected, setConnected] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const newSocket = io('http://localhost:3001', {
-      query: {
-        userId,
-        username,
-      },
-    });
+    // Reset messages when room changes
+    setMessages([]);
 
-    newSocket.on('connect', () => {
-      console.log('Connected to server');
-      setConnected(true);
-    });
+    // Load messages based on chat type
+    if (isPrivateChat && toUserId && socket.connected) {
+      // Load private messages
+      socket.emit('get_private_messages', { userId: toUserId });
+    }
 
-    newSocket.on('disconnect', () => {
-      console.log('Disconnected from server');
-      setConnected(false);
-    });
+    const handleRecentMessages = (recentMessages: Message[]) => {
+      // Filter messages to ensure they're for the current chat
+      if (isPrivateChat && toUserId) {
+        // For private chats, only show messages between current user and target user
+        // Handle both directions: user -> toUserId and toUserId -> user
+        const filtered = recentMessages.filter(msg => {
+          if (!msg.toUserId) return false;
+          return (msg.userId === userId && msg.toUserId === toUserId) ||
+                 (msg.userId === toUserId && msg.toUserId === userId);
+        });
+        setMessages(filtered);
+      } else {
+        // For room chats, only show messages for the current room
+        const filtered = recentMessages.filter(msg => msg.roomId === roomId);
+        setMessages(filtered);
+      }
+    };
 
-    newSocket.on('recent_messages', (recentMessages: Message[]) => {
-      setMessages(recentMessages);
-    });
+    const handleNewMessage = (message: Message) => {
+      // Only add message if it's for the current room or private chat
+      if (isPrivateChat && toUserId) {
+        // For private chats, show messages if they're from/to the current user
+        // Handle both directions: user -> toUserId and toUserId -> user
+        if (message.toUserId && 
+            ((message.userId === userId && message.toUserId === toUserId) ||
+             (message.userId === toUserId && message.toUserId === userId))) {
+          // Make sure we don't duplicate messages
+          setMessages((prev) => {
+            const exists = prev.some(m => m.id === message.id && m.timestamp === message.timestamp);
+            if (exists) return prev;
+            return [...prev, message];
+          });
+        }
+      } else {
+        // For room chats, show messages for the current room
+        if (message.roomId === roomId && !message.toUserId) {
+          setMessages((prev) => {
+            const exists = prev.some(m => m.id === message.id && m.timestamp === message.timestamp);
+            if (exists) return prev;
+            return [...prev, message];
+          });
+        }
+      }
+    };
 
-    newSocket.on('new_message', (message: Message) => {
-      setMessages((prev) => [...prev, message]);
-    });
+    const handleRoomJoined = () => {
+      // Room changed, messages will be loaded via recent_messages event
+    };
 
-    newSocket.on('user_joined', (data: { username: string; userId: string }) => {
-      console.log(`${data.username} joined the chat`);
-    });
-
-    newSocket.on('user_left', (data: { username: string; userId: string }) => {
-      console.log(`${data.username} left the chat`);
-    });
-
-    newSocket.on('error', (error: { message: string }) => {
-      console.error('Socket error:', error);
-    });
-
-    setSocket(newSocket);
+    socket.on('recent_messages', handleRecentMessages);
+    socket.on('new_message', handleNewMessage);
+    socket.on('room_joined', handleRoomJoined);
 
     return () => {
-      newSocket.close();
+      socket.off('recent_messages', handleRecentMessages);
+      socket.off('new_message', handleNewMessage);
+      socket.off('room_joined', handleRoomJoined);
     };
-  }, [userId, username]);
+  }, [socket, roomId, isPrivateChat, toUserId, userId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  const handleSendMessage = (e:ChangeEvent) => {
+  const handleSendMessage = (e: ChangeEvent<HTMLFormElement>) => {
     e.preventDefault();
     
     if (!inputMessage.trim() || !socket || !connected) {
       return;
     }
 
-    socket.emit('send_message', { message: inputMessage });
+    const messageData: { message: string; roomId?: string; toUserId?: string } = {
+      message: inputMessage,
+    };
+
+    if (isPrivateChat && toUserId) {
+      // For private messages, use toUserId
+      messageData.toUserId = toUserId;
+    } else {
+      // For room messages, use roomId
+      messageData.roomId = roomId;
+    }
+
+    socket.emit('send_message', messageData);
     setInputMessage('');
   };
 
@@ -89,7 +132,7 @@ export function Chat({ username, userId }: ChatProps) {
   return (
     <div className="chat-container">
       <div className="chat-header">
-        <h2>Chat Room</h2>
+        <h2>{isPrivateChat ? ` ${roomName}` : `# ${roomName}`}</h2>
         <div className="user-info">
           <span className="username">{username}</span>
           <span className={`status ${connected ? 'connected' : 'disconnected'}`}>
@@ -100,11 +143,16 @@ export function Chat({ username, userId }: ChatProps) {
 
       <div className="messages-container">
         {messages.length === 0 ? (
-          <div className="no-messages">No messages yet. Start the conversation!</div>
+          <div className="no-messages">
+            {isPrivateChat 
+              ? `No messages yet. Start a conversation with ${roomName}!`
+              : 'No messages yet. Start the conversation!'
+            }
+          </div>
         ) : (
           messages.map((msg) => (
             <div
-              key={msg.id}
+              key={`${msg.id}-${msg.timestamp}`}
               className={`message ${msg.userId === userId ? 'own-message' : ''}`}
             >
               <div className="message-header">
@@ -123,7 +171,7 @@ export function Chat({ username, userId }: ChatProps) {
           type="text"
           value={inputMessage}
           onChange={(e) => setInputMessage(e.target.value)}
-          placeholder="Type a message..."
+          placeholder={isPrivateChat ? `Message ${roomName}...` : 'Type a message...'}
           disabled={!connected}
         />
         <button type="submit" disabled={!connected || !inputMessage.trim()}>

@@ -9,7 +9,7 @@ export function UserForm({ onUserSet }: UserFormProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = async (e: React.ChangeEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
     if (!username.trim()) {
@@ -27,14 +27,19 @@ export function UserForm({ onUserSet }: UserFormProps) {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ username: username.trim() }),
-        credentials: 'include',
       });
 
       if (!response.ok) {
-        throw new Error('Failed to create user');
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to create user');
       }
 
       const data = await response.json();
+      
+      // Store in sessionStorage (per-tab storage - allows different users in different tabs)
+      sessionStorage.setItem('chat_userId', data.userId);
+      sessionStorage.setItem('chat_username', data.username);
+      
       onUserSet(data.username, data.userId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to set user');

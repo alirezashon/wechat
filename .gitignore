@@ -6,12 +6,11 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
-/gig/
 node_modules
 dist
 dist-ssr
 *.local
-
+/data/*.db
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
